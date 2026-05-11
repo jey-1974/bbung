@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>공통인수 방구차 - 레벨업 & 목숨 시스템</title>
+    <style>
+        body { 
+            margin: 0; padding: 0; background: #1a1a1a; color: #ffffff; 
+            font-family: Pretendard, -apple-system, sans-serif; 
+            display: flex; flex-direction: column; align-items: center; 
+            overflow: hidden;
+        }
+        #header {
+            text-align: center; padding: 15px; width: 100%; box-sizing: border-box; background: #2c2c2c;
+            border-bottom: 2px solid #444;
+        }
+        #title { margin: 0 0 10px 0; font-size: 24px; color: #4ade80; }
+        #hud { display: flex; justify-content: center; gap: 30px; font-size: 18px; align-items: center; }
+        #question-box { background: #111; padding: 5px 15px; border-radius: 8px; border: 1px solid #555; }
+        #question { color: #facc15; font-weight: bold; font-size: 22px; }
+        .stat-box { font-weight: bold; background: #333; padding: 5px 10px; border-radius: 6px; }
+        .score-text { color: #38bdf8; }
+        .level-text { color: #c084fc; }
+        canvas { 
+            margin-top: 20px; background: #2d3748; 
+            border: 4px solid #4a5568; border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            cursor: pointer; outline: none;
+        }
+        p { color: #a0aec0; margin-top: 15px; font-size: 15px; }
+    </style>
+</head>
+<body>
+    <div id="header">
+        <h1 id="title">공통인수 방구차</h1>
+        <div id="hud">
+            <div class="stat-box level-text">단계: <span id="level">1</span></div>
+            <div id="question-box">다항식: <span id="question"></span></div>
+            <div class="stat-box score-text">점수: <span id="score">0</span></div>
+            <div class="stat-box">목숨: <span id="lives">❤️❤️❤️</span></div>
+        </div>
+    </div>
+    
+    <!-- 게임 화면 -->
+    <canvas id="gameCanvas" width="800" height="450" tabindex="0"></canvas>
+    <p>🏎️ 조작: 방향키(이동) / 💨 스페이스바(방구/연막탄 - 적 감속)</p>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoreEl = document.getElementById('score');
+        const levelEl = document.getElementById('level');
+        const livesEl = document.getElementById('lives');
+        const questionEl = document.getElementById('question');
+
+        // 문제 데이터
+        const mathProblems = [
+            { q: "4x³ - 8x²", a: "4x²", w: ["2x", "4x", "x²"] },
+            { q: "3xy + 6x²", a: "3x", w: ["3y", "2x", "x"] },
+            { q: "10a²b - 5ab²", a: "5ab", w: ["5a", "5b", "10ab"] },
+            { q: "x²y + xy² + xy", a: "xy", w: ["x", "y", "x²"] },
+            { q: "12x²y - 18xy²", a: "6xy", w: ["3xy", "2x²", "6x²y²"] },
+            { q: "15a³ - 5a²", a: "5a²", w: ["3a", "5a", "15a"] },
+            { q: "2x²y + 4xy²", a: "2xy", w: ["2x", "4y", "xy²"] }
+        ];
+
+        let score = 0;
+        let level = 1;
+        let lives = 3;
+        
+        let flags = [];
+        let enemies = [];
+        let smokes = [];
+        let keys = {};
+        
+        let gameStarted = false;
+        let gameOver = false;
+        
+        const player = { x: 400, y: 225, speed: 4, vx: 0, vy: 0, angle: 0, dir: null };
+        let lastSmokeTime = 0;
+
+        // HUD 업데이트
+        function updateHUD() {
+            scoreEl.innerText = score;
+            levelEl.innerText = level;
+            livesEl.innerText = '❤️'.repeat(Math.max(0, lives));
+        }
+
+        // 키보드 이벤트
+        document.addEventListener('keydown', e => {
+            if(['Space', ' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) || 
+               ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
+                e.preventDefault();
+            }
+            keys[e.key] = true;
+            keys[e.code] = true;
+        }, { passive: false });
+
+        document.addEventListener('keyup', e => { 
+            keys[e.key] = false; 
+            keys[e.code] = false;
+        });
+
+        // 캔버스 클릭 시 게임 시작/재시작
+        canvas.addEventListener('click', () => {
+            if (gameOver) {
+                resetGame();
+            } else if (!gameStarted) {
+                gameStarted = true;
+                canvas.focus();
+                init();
+            }
+        });
+
+        function resetGame() {
+            score = 0;
+            level = 1;
+            lives = 3;
+            gameOver = false;
+            player.x = 400; player.y = 225; player.dir = null;
+            player.vx = 0; player.vy = 0;
+            updateHUD();
+            init();
+        }
+
+        function init() {
+            loadNewProblem();
+            spawnEnemy();
+        }
+
+        function loadNewProblem() {
+            const p = mathProblems[Math.floor(Math.random() * mathProblems.length)];
+            questionEl.innerText = p.q;
+            flags = [];
+            
+            const getPos = () => ({ x: 60 + Math.random() * 680, y: 60 + Math.random() * 330 });
+
+            // 정답 깃발
+            let pos = getPos();
+            flags.push({ x: pos.x, y: pos.y, text: p.a, isCorrect: true });
+            
+            // 오답 깃발
+            p.w.forEach(wText => {
+                pos = getPos();
+                flags.push({ x: pos.x, y: pos.y, text: wText, isCorrect: false });
+            });
+        }
+
+        function spawnEnemy() {
+            // 단계가 오를 때마다 속도 증가
+            let speedBonus = (level - 1) * 0.3; 
+            enemies = [
+                { x: 50, y: 50, speed: 1.6 + speedBonus, angle: 0, slowTimer: 0 },
+                { x: 750, y: 400, speed: 1.8 + speedBonus, angle: 0, slowTimer: 0 }
+            ];
+        }
+
+        function update() {
+            if (!gameStarted || gameOver) return;
+
+            // 1. 플레이어 방향 설정
+            if (keys['ArrowUp'] || keys['Up']) player.dir = 'UP';
+            else if (keys['ArrowDown'] || keys['Down']) player.dir = 'DOWN';
+            else if (keys['ArrowLeft'] || keys['Left']) player.dir = 'LEFT';
+            else if (keys['ArrowRight'] || keys['Right']) player.dir = 'RIGHT';
+
+            if (player.dir === 'UP') { player.vy = -player.speed; player.vx = 0; player.angle = -Math.PI/2; }
+            else if (player.dir === 'DOWN') { player.vy = player.speed; player.vx = 0; player.angle = Math.PI/2; }
+            else if (player.dir === 'LEFT') { player.vx = -player.speed; player.vy = 0; player.angle = Math.PI; }
+            else if (player.dir === 'RIGHT') { player.vx = player.speed; player.vy = 0; player.angle = 0; }
+
+            player.x += player.vx;
+            player.y += player.vy;
+
+            // 벽 부딪힘
+            if(player.x <= 15) { player.x = 15; player.vx = 0; player.dir = null; }
+            if(player.x >= 785) { player.x = 785; player.vx = 0; player.dir = null; }
+            if(player.y <= 15) { player.y = 15; player.vy = 0; player.dir = null; }
+            if(player.y >= 435) { player.y = 435; player.vy = 0; player.dir = null; }
+
+            // 2. 방구(연막탄) 발사
+            if ((keys[' '] || keys['Space'] || keys['Spacebar']) && Date.now() - lastSmokeTime > 400) {
+                let tailX = player.x - Math.cos(player.angle) * 20;
+                let tailY = player.y - Math.sin(player.angle) * 20;
+                smokes.push({ x: tailX, y: tailY, radius: 5, life: 100 });
+                lastSmokeTime = Date.now();
+            }
+
+            for (let i = smokes.length - 1; i >= 0; i--) {
+                smokes[i].life--;
+                smokes[i].radius += 0.3;
+                if (smokes[i].life <= 0) smokes.splice(i, 1);
+            }
+
+            // 3. 적 로직
+            enemies.forEach(enemy => {
+                let dx = player.x - enemy.x;
+                let dy = player.y - enemy.y;
+                let dist = Math.hypot(dx, dy);
+                
+                smokes.forEach(smoke => {
+                    if (Math.hypot(enemy.x - smoke.x, enemy.y - smoke.y) < smoke.radius + 10) {
+                        enemy.slowTimer = 150; // 감속
+                    }
+                });
+
+                let currentSpeed = enemy.slowTimer > 0 ? enemy.speed * 0.4 : enemy.speed;
+                if(enemy.slowTimer > 0) enemy.slowTimer--;
+
+                if (dist > 0) {
+                    enemy.x += (dx / dist) * currentSpeed;
+                    enemy.y += (dy / dist) * currentSpeed;
+                    enemy.angle = Math.atan2(dy, dx);
+                }
+
+                // 적과 충돌 (목숨 감소)
+                if (dist < 20) {
+                    lives--;
+                    updateHUD();
+                    
+                    if (lives <= 0) {
+                        gameOver = true; // 게임 오버 처리
+                    } else {
+                        // 위치 초기화
+                        player.x = 400; player.y = 225; player.dir = null;
+                        spawnEnemy(); 
+                    }
+                }
+            });
+
+            // 4. 깃발 충돌(정답 확인)
+            for (let i = flags.length - 1; i >= 0; i--) {
+                let flag = flags[i];
+                if (Math.hypot(player.x - flag.x, player.y - flag.y) < 25) {
+                    if (flag.isCorrect) {
+                        score += 100;
+                        // 300점마다 레벨업 (적 속도 증가)
+                        if (score > 0 && score % 300 === 0) {
+                            level++;
+                            spawnEnemy(); // 적 리스폰 및 속도 갱신
+                        }
+                        updateHUD();
+                        loadNewProblem();
+                    } else {
+                        score = Math.max(0, score - 50); // 오답 감점
+                        updateHUD();
+                        flags.splice(i, 1);
+                    }
+                    break;
+                }
+            }
+        }
+
+        function draw() {
+            // 배경
+            ctx.fillStyle = '#2d3748';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.strokeStyle = '#4a5568';
+            ctx.lineWidth = 1;
+            for(let i=0; i<canvas.width; i+=40) {
+                ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, canvas.height); ctx.stroke();
+            }
+            for(let i=0; i<canvas.height; i+=40) {
+                ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(canvas.width, i); ctx.stroke();
+            }
+
+            if (!gameStarted) {
+                ctx.fillStyle = 'rgba(0,0,0,0.6)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 24px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('마우스로 이 화면을 클릭하면 게임이 시작됩니다.', canvas.width/2, canvas.height/2);
+                return;
+            }
+
+            // 연막
+            smokes.forEach(smoke => {
+                ctx.beginPath();
+                ctx.arc(smoke.x, smoke.y, smoke.radius, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(200, 200, 200, ${smoke.life / 100})`;
+                ctx.fill();
+            });
+
+            // 깃발 (정답/오답 모두 동일한 노란색 적용)
+            flags.forEach(flag => {
+                ctx.beginPath();
+                ctx.arc(flag.x, flag.y, 22, 0, Math.PI * 2);
+                ctx.fillStyle = '#fcd34d'; // 모두 동일한 색상
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                
+                ctx.fillStyle = '#000';
+                ctx.font = '16px sans-serif';
+                ctx.fontWeight = 'bold';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(flag.text, flag.x, flag.y);
+            });
+
+            // 적
+            enemies.forEach(enemy => {
+                ctx.save();
+                ctx.translate(enemy.x, enemy.y);
+                ctx.rotate(enemy.angle);
+                
+                ctx.fillStyle = enemy.slowTimer > 0 ? '#4b5563' : '#3b82f6';
+                ctx.fillRect(-15, -10, 30, 20);
+                ctx.fillStyle = (Date.now() % 400 < 200) ? '#ef4444' : '#3b82f6';
+                ctx.fillRect(-5, -2, 10, 4);
+
+                ctx.restore();
+            });
+
+            // 플레이어
+            ctx.save();
+            ctx.translate(player.x, player.y);
+            ctx.rotate(player.angle);
+            
+            ctx.fillStyle = '#ef4444';
+            ctx.fillRect(-15, -10, 30, 20);
+            ctx.fillStyle = '#111827';
+            ctx.fillRect(-5, -8, 12, 16);
+            ctx.fillStyle = '#fef08a';
+            ctx.fillRect(10, -9, 5, 4);
+            ctx.fillRect(10, 5, 5, 4);
+            ctx.restore();
+
+            // 게임 오버 오버레이
+            if (gameOver) {
+                ctx.fillStyle = 'rgba(0,0,0,0.7)';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.fillStyle = '#ef4444';
+                ctx.font = 'bold 36px sans-serif';
+                ctx.textAlign = 'center';
+                ctx.fillText('GAME OVER', canvas.width/2, canvas.height/2 - 20);
+                ctx.fillStyle = '#ffffff';
+                ctx.font = '18px sans-serif';
+                ctx.fillText(`최종 점수: ${score}점 (단계: ${level})`, canvas.width/2, canvas.height/2 + 20);
+                ctx.fillStyle = '#a0aec0';
+                ctx.fillText('화면을 클릭하여 다시 시작하세요.', canvas.width/2, canvas.height/2 + 60);
+            }
+        }
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // 루프 시작
+        updateHUD();
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
